@@ -1,0 +1,36 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: cachix/install-nix-action@v31
+      - name: Syntax and Markdown
+        run: |
+          for file in *.nix; do nix-instantiate --parse "$file" >/dev/null; done
+          bash -n tests/manager.sh
+          jq -e '.mcpServers.context7.lifecycle == "lazy"' mcp.json
+          npx --yes markdownlint-cli2@0.25.0 README.md AGENTS.md
+          # Rule fragments and Pi prompt templates are not standalone documents.
+          config="$RUNNER_TEMP/.markdownlint-cli2.jsonc"
+          echo '{"config":{"MD041":false}}' > "$config"
+          npx --yes markdownlint-cli2@0.25.0 --config "$config" 'rules/*.md' 'prompts/*.md'
+      - name: Build, sandbox checks and isolated Pi RPC
+        shell: bash
+        run: |
+          flags=(--no-update-lock-file)
+          if [[ -n "${SKILLS_LIBRARY:-}" ]]; then
+            flags=(--override-input skills-library "path:$SKILLS_LIBRARY" --no-write-lock-file)
+          fi
+          nix flake check -L "${flags[@]}"
+          out=$(nix build --no-link --print-out-paths "${flags[@]}")
+          manifest=$(nix build .#pi-p-dev.manifest --no-link --print-out-paths "${flags[@]}")
+          PI_LAUNCHER="$out/bin/pi-p-dev" PI_MANIFEST="$manifest" \
+            python3 -m unittest discover -s tests -p test_launch.py -k test_native -v
